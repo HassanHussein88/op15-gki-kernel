@@ -1049,6 +1049,7 @@ jobs:
               f"- [SUSFS](https://gitlab.com/simonpunk/susfs4ksu) {susfs_base} - magic mount, SUS_PATH / SUS_MOUNT / SUS_KSTAT / SUS_MAP, uname & cmdline spoofing, open redirect.",
               "- Scheduler, memory, power & network: BORE, ADIOS, DAMON, curated suspend/wakeup optimisations (`opt`), NTSync, Droidspaces (`SYSVIPC` kABI-safe + ghost task), BBR/BBR3, TTL, IP set, Unicode bypass, and 6.12 CVE backports.",
               "- NoMount support.",
+              "- USB-ADB Gating - Control adb state based on USB connection state.",
               "- Allow 900mA instead of 500mA for (SDP) USB data ports.",
               "",
               "## Verifying your download",
