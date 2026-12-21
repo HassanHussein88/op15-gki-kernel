@@ -2436,7 +2436,16 @@ runs:
         set -euo pipefail
         echo "Add Other tweaks"
         cd "$COMMON_KERNEL_FOLDER"
-        sed -i 's|\$(obj)/config_data\.gz: \$(obj)/config_data FORCE|$(obj)/config_data.gz: arch/arm64/configs/gki2_defconfig FORCE|g' ./kernel/Makefile
+        # gki2_defconfig only exists on the KernelSU-Next path, which snapshots
+        # gki_defconfig into it before adding CONFIG_KSU. Without that file the
+        # rewritten rule has no target and make stops with "No rule to make
+        # target 'arch/arm64/configs/gki2_defconfig'", so only rewrite the rule
+        # when the snapshot is really there.
+        if [ -f arch/arm64/configs/gki2_defconfig ]; then
+          sed -i 's|\$(obj)/config_data\.gz: \$(obj)/config_data FORCE|$(obj)/config_data.gz: arch/arm64/configs/gki2_defconfig FORCE|g' ./kernel/Makefile
+        else
+          echo "gki2_defconfig absent; leaving the stock config_data rule"
+        fi
         sed -i 's/for (p = ksu_susfs_prefixes;/for (const char * const *p = ksu_susfs_prefixes;/' scripts/kallsyms.c
         cat >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" <<EOF
         CONFIG_ZRAM_DEF_COMP="lz4"
