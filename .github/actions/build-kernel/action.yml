@@ -368,6 +368,11 @@ runs:
         elif [[ "$usbadb_gate" != "true" && "$usbadb_gate" != "false" ]]; then
           errors+=("Input 'usbadb_gate' contains invalid characters. Allowed: 'true' or 'false'. Got: '$usbadb_gate'")
         fi
+
+        page_size="${OP_PAGE_SIZE:-4k}"
+        if [[ "$page_size" != "4k" && "$page_size" != "16k" && "$page_size" != "64k" ]]; then
+          errors+=("Input 'page_size' must be one of 4k, 16k or 64k. Got: '$page_size'")
+        fi
         
         case "$optimize" in
           O2|O3) ;;
@@ -1070,6 +1075,47 @@ runs:
         echo " Dependencies cloned"
         echo "::endgroup::"
 
+    - name: Set Kernel Page Size
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "::group::Set kernel page size"
+        PAGE_SIZE="${OP_PAGE_SIZE:-4k}"
+        case "$PAGE_SIZE" in
+          4k)
+            PAGE_CFG="ARM64_4K_PAGES"
+            VA_CFG="ARM64_VA_BITS_39"
+            ;;
+          16k)
+            PAGE_CFG="ARM64_16K_PAGES"
+            VA_CFG="ARM64_VA_BITS_48"
+            ;;
+          64k)
+            PAGE_CFG="ARM64_64K_PAGES"
+            VA_CFG="ARM64_VA_BITS_48"
+            ;;
+          *)
+            echo "::error::Unsupported page_size '$PAGE_SIZE' (expected 4k, 16k or 64k)"
+            exit 1
+            ;;
+        esac
+        # gki_defconfig pins a 4K granule plus the 39-bit VA that exists only for
+        # it (arch/arm64/Kconfig: ARM64_VA_BITS_39 depends on PAGE_SIZE_4KB). A
+        # 16K or 64K build has to replace both, or Kconfig falls back to its
+        # 52-bit VA default and the kernel gets a layout no Android build uses.
+        # gki2_defconfig is a snapshot of gki_defconfig taken later for the
+        # embedded /proc/config.gz, so it is patched here too when it exists.
+        for config in "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" \
+                      "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki2_defconfig"; do
+          [ -f "$config" ] || continue
+          sed -i -E '/^CONFIG_ARM64_(4K|16K|64K)_PAGES=y$/d; /^CONFIG_ARM64_VA_BITS_[0-9]+=y$/d' "$config"
+          echo "CONFIG_${PAGE_CFG}=y" >> "$config"
+          echo "CONFIG_${VA_CFG}=y" >> "$config"
+          echo " $PAGE_SIZE applied to $(basename "$config")"
+        done
+        echo " Page size: $PAGE_SIZE ($PAGE_CFG, $VA_CFG)"
+        echo "::endgroup::"
+
     - name: Clean Up ABI Protected Exports
       shell: bash
       run: |
@@ -1764,7 +1810,7 @@ runs:
           echo "CONFIG_KSU_SUSFS_TRY_UMOUNT=y" >> "$config"
           echo "CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT=y" >> "$config"
           echo "CONFIG_KSU_SUSFS_SPOOF_UNAME=y" >> "$config"
-          echo "CONFIG_KSU_SUSFS_ENABLE_LOG=y" >> "$config"
+          echo "CONFIG_KSU_SUSFS_ENABLE_LOG=n" >> "$config"
           echo "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y" >> "$config"
           echo "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y" >> "$config"
           echo "CONFIG_KSU_SUSFS_OPEN_REDIRECT=y" >> "$config"
@@ -2983,6 +3029,16 @@ runs:
         echo "============================================"
         
         make LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper" O="$OUT" gki_defconfig
+        # Page size, re-asserted after .config is generated from gki_defconfig.
+        # 39-bit VA is 4K-only, so a 16K request without an explicit VA size
+        # would land on Kconfig's 52-bit default at olddefconfig time.
+        case "${OP_PAGE_SIZE:-4k}" in
+          4k) scripts/config --file "$OUT/.config" -e ARM64_4K_PAGES -d ARM64_16K_PAGES -d ARM64_64K_PAGES -e ARM64_VA_BITS_39 -d ARM64_VA_BITS_48 -d ARM64_VA_BITS_52 ;;
+          16k) scripts/config --file "$OUT/.config" -e ARM64_16K_PAGES -d ARM64_4K_PAGES -d ARM64_64K_PAGES -e ARM64_VA_BITS_48 -d ARM64_VA_BITS_39 -d ARM64_VA_BITS_52 ;;
+          64k) scripts/config --file "$OUT/.config" -e ARM64_64K_PAGES -d ARM64_4K_PAGES -d ARM64_16K_PAGES -e ARM64_VA_BITS_48 -d ARM64_VA_BITS_39 -d ARM64_VA_BITS_52 ;;
+          *) echo "::error::Unsupported page_size '${OP_PAGE_SIZE:-}'"; exit 1 ;;
+        esac
+        echo " Page size config applied to $OUT/.config: ${OP_PAGE_SIZE:-4k}"
         
         if [ "${{ env.OP_SUSFS }}" = true ]; then
           echo "Force-enabling SUSFS configs in $OUT/.config..."
@@ -2998,7 +3054,7 @@ runs:
             -e KSU_SUSFS_TRY_UMOUNT \
             -e KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT \
             -e KSU_SUSFS_SPOOF_UNAME \
-            -e KSU_SUSFS_ENABLE_LOG \
+            -d KSU_SUSFS_ENABLE_LOG \
             -e KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
             -e KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
             -e KSU_SUSFS_OPEN_REDIRECT \
@@ -3088,13 +3144,29 @@ runs:
             echo "::error::CRITICAL: CONFIG_KSU_SUSFS is NOT set to 'y' in $OUT/.config after olddefconfig! Build aborted."
             exit 1
           fi
-          if ! grep -q "^CONFIG_KSU_SUSFS_ENABLE_LOG=y" "$OUT/.config"; then
-            echo "::warning::CONFIG_KSU_SUSFS_ENABLE_LOG missing, forcing on..."
-            scripts/config --file "$OUT/.config" -e KSU_SUSFS_ENABLE_LOG
+          if grep -q "^CONFIG_KSU_SUSFS_ENABLE_LOG=y" "$OUT/.config"; then
+            echo "::warning::CONFIG_KSU_SUSFS_ENABLE_LOG came back on, forcing off..."
+            scripts/config --file "$OUT/.config" -d KSU_SUSFS_ENABLE_LOG
           fi
-          echo " Verified: CONFIG_KSU_SUSFS=y and CONFIG_KSU_SUSFS_ENABLE_LOG=y are ACTIVE"
+          echo " Verified: CONFIG_KSU_SUSFS=y and CONFIG_KSU_SUSFS_ENABLE_LOG=n"
           echo "============================================"
         fi
+
+        # Page size has to match the phone's real granule. Vendor modules and
+        # vendor userspace are built for it, so a mismatch shows up as modules
+        # that refuse to load or a device that will not boot - not as a build
+        # error. Fail the build here rather than ship a mismatched kernel.
+        case "${OP_PAGE_SIZE:-4k}" in
+          4k) WANT_PAGE_CFG="CONFIG_ARM64_4K_PAGES" ;;
+          16k) WANT_PAGE_CFG="CONFIG_ARM64_16K_PAGES" ;;
+          64k) WANT_PAGE_CFG="CONFIG_ARM64_64K_PAGES" ;;
+        esac
+        if ! grep -q "^${WANT_PAGE_CFG}=y" "$OUT/.config"; then
+          echo "::error::CRITICAL: page_size is '${OP_PAGE_SIZE:-4k}' but ${WANT_PAGE_CFG} is not set in $OUT/.config after olddefconfig!"
+          grep -E '^CONFIG_ARM64_(4K|16K|64K)_PAGES|^CONFIG_ARM64_VA_BITS' "$OUT/.config" || true
+          exit 1
+        fi
+        echo " Verified page size: $(grep -E '^CONFIG_ARM64_(4K|16K|64K)_PAGES=y' "$OUT/.config") / $(grep -E '^CONFIG_ARM64_VA_BITS=[0-9]+' "$OUT/.config" || true)"
 
         # Every feature below is requested by a config flag and applied by a
         # patch or a defconfig append. olddefconfig silently drops anything
@@ -3780,6 +3852,7 @@ runs:
           echo "Droidspaces: ${{ env.OP_DS }}"
           echo "Faster SDP Charging Support: ${{ env.OP_SDP900MA }}"
           echo "USB based ADB gating support: ${{ env.OP_USBADB_GATE }}"
+          echo "Page size: ${OP_PAGE_SIZE:-4k}"
           echo "CVE Backports: 5 (6.12.69)"
           echo ""
           echo "Image SHA256: ${{ steps.collect_stats.outputs.image_sha256 }}"
@@ -3836,6 +3909,7 @@ runs:
           echo "| Subsystem / Feature | Value |"
           echo "|---------|--------|"
           echo "| **Feature Tag** | \`${FEATURE_TAG:-unknown}\` |"
+          echo "| **Page size** | ${OP_PAGE_SIZE:-4k} |"
           echo "| **BORE Scheduler** | ${OP_BORE:-false} |"
           echo "| **ADIOS I/O Scheduler** | ${OP_ADIOS:-false} |"
           echo "| **DAMON Memory Monitor** | ${OP_DAMON:-false} |"
