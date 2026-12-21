@@ -68,6 +68,12 @@
       "enum": ["A14", "A15", "A16"],
       "description": "OxygenOS/ColorOS major version. Drives the matrix split and the release grouping."
     },
+    "page_size": {
+      "type": "string",
+      "enum": ["4k", "16k", "64k"],
+      "default": "4k",
+      "description": "Kernel page size (translation granule). Selects CONFIG_ARM64_<size>_PAGES. It has to equal the device's real granule, which `getconf PAGE_SIZE` reports on the running phone: vendor modules and vendor userspace are built for that granule, so a mismatch is a kernel that refuses to load modules or boot, not a build error. 16k and 64k also pin CONFIG_ARM64_VA_BITS_48, because the 39-bit VA that gki_defconfig sets exists only for 4K pages (arch/arm64/Kconfig: ARM64_VA_BITS_39 depends on PAGE_SIZE_4KB) and Kconfig would otherwise fall back to its 52-bit default. Keep this consistent with `uname`: a 4K build carries the -4k suffix, a 16K build must not."
+    },
     "lto": {
       "type": "string",
       "enum": ["none", "thin", "full"]
@@ -113,6 +119,18 @@
     },
     "unicode": { "type": "boolean" },
     "ntsync": { "type": "boolean" },
+    "nomount": {
+      "type": "boolean",
+      "description": "NoMount support (maxsteeel/nomount, dev branch). When true the build runs that project's setup.sh against the kernel tree before compiling."
+    },
+    "sdp900ma": {
+      "type": "boolean",
+      "description": "Faster SDP charging. Applies the OnePlus oplus-sdp-900ma patch so a standard USB data port can charge at 900 mA instead of 500 mA."
+    },
+    "usbadb_gate": {
+      "type": "boolean",
+      "description": "USB-based ADB gating. Applies the usbadb-gate patch set, enables CONFIG_USBADB_GATE and points CONFIG_USBADB_GATE_UDC_STATE at this platform's UDC state node."
+    },
     "blacklist_modules": {
       "type": "string",
       "description": "Comma-separated module names to drop from the build."
@@ -121,7 +139,7 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 44,
-      "description": "Appended to the kernel release string as LOCALVERSION, so uname -r becomes '<kernel version>-<android_version>-<uname>'. Two distinct uses, chosen deliberately: a short brand string (e.g. OP15-COS17) marks the build visibly; a full stock-style suffix (e.g. 6-g242e1a07f878-ab15865446-4k) makes uname -r indistinguishable from a stock OnePlus kernel. A brand string defeats the spoof, a spoof string hides the brand. LOCALVERSION_AUTO is disabled, so no git hash is appended after it."
+      "description": "Appended to the kernel release string as LOCALVERSION, so uname -r becomes '<kernel version>-<android_version>-<uname>'. Two distinct uses, chosen deliberately: a short brand string (e.g. OP15-COS17) marks the build visibly; a full stock-style suffix (e.g. 6-g242e1a07f878-ab15865446-4k) makes uname -r indistinguishable from a stock OnePlus kernel. The suffix has to agree with `page_size`: -4k belongs on a 4K build only, and a 16K build must carry no -4k. A brand string defeats the spoof, a spoof string hides the brand. LOCALVERSION_AUTO is disabled, so no git hash is appended after it."
     },
     "bore": {
       "type": "boolean",

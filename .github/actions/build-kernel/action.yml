@@ -368,6 +368,11 @@ runs:
         elif [[ "$usbadb_gate" != "true" && "$usbadb_gate" != "false" ]]; then
           errors+=("Input 'usbadb_gate' contains invalid characters. Allowed: 'true' or 'false'. Got: '$usbadb_gate'")
         fi
+
+        page_size="${OP_PAGE_SIZE:-4k}"
+        if [[ "$page_size" != "4k" && "$page_size" != "16k" && "$page_size" != "64k" ]]; then
+          errors+=("Input 'page_size' must be one of 4k, 16k or 64k. Got: '$page_size'")
+        fi
         
         case "$optimize" in
           O2|O3) ;;
@@ -1070,6 +1075,55 @@ runs:
         echo " Dependencies cloned"
         echo "::endgroup::"
 
+    - name: Set Kernel Page Size
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "::group::Set kernel page size"
+        PAGE_SIZE="${OP_PAGE_SIZE:-4k}"
+        # A 4K build is the stock configuration: gki_defconfig already selects
+        # CONFIG_ARM64_4K_PAGES and the 39-bit VA. Leave both defconfigs exactly
+        # as upstream ships them, so the resolved .config matches an upstream build.
+        if [ "$PAGE_SIZE" = "4k" ]; then
+          echo " Page size: 4k (stock gki_defconfig, nothing to change)"
+          echo "::endgroup::"
+          exit 0
+        fi
+        case "$PAGE_SIZE" in
+          4k)
+            PAGE_CFG="ARM64_4K_PAGES"
+            VA_CFG="ARM64_VA_BITS_39"
+            ;;
+          16k)
+            PAGE_CFG="ARM64_16K_PAGES"
+            VA_CFG="ARM64_VA_BITS_48"
+            ;;
+          64k)
+            PAGE_CFG="ARM64_64K_PAGES"
+            VA_CFG="ARM64_VA_BITS_48"
+            ;;
+          *)
+            echo "::error::Unsupported page_size '$PAGE_SIZE' (expected 4k, 16k or 64k)"
+            exit 1
+            ;;
+        esac
+        # gki_defconfig pins a 4K granule plus the 39-bit VA that exists only for
+        # it (arch/arm64/Kconfig: ARM64_VA_BITS_39 depends on PAGE_SIZE_4KB). A
+        # 16K or 64K build has to replace both, or Kconfig falls back to its
+        # 52-bit VA default and the kernel gets a layout no Android build uses.
+        # gki2_defconfig is a snapshot of gki_defconfig taken later for the
+        # embedded /proc/config.gz, so it is patched here too when it exists.
+        for config in "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" \
+                      "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki2_defconfig"; do
+          [ -f "$config" ] || continue
+          sed -i -E '/^CONFIG_ARM64_(4K|16K|64K)_PAGES=y$/d; /^CONFIG_ARM64_VA_BITS_[0-9]+=y$/d' "$config"
+          echo "CONFIG_${PAGE_CFG}=y" >> "$config"
+          echo "CONFIG_${VA_CFG}=y" >> "$config"
+          echo " $PAGE_SIZE applied to $(basename "$config")"
+        done
+        echo " Page size: $PAGE_SIZE ($PAGE_CFG, $VA_CFG)"
+        echo "::endgroup::"
+
     - name: Clean Up ABI Protected Exports
       shell: bash
       run: |
@@ -1268,7 +1322,14 @@ runs:
 
           git submodule update --init --recursive
           cd KernelSU-Next/kernel
-          sed -i 's/static void stop_execve_hook();/static void stop_execve_hook();\nvoid ksu_stop_input_hook_runtime(void);/' runtime/ksud_integration.c
+          # runtime/ksud_integration.c is gone from newer SukiSU-Ultra trees. A
+          # missing file must not kill the build under set -e, so skip the
+          # declaration patch and say so.
+          if [ -f runtime/ksud_integration.c ]; then
+            sed -i 's/static void stop_execve_hook();/static void stop_execve_hook();\nvoid ksu_stop_input_hook_runtime(void);/' runtime/ksud_integration.c
+          else
+            echo "::warning::runtime/ksud_integration.c not present in this SukiSU-Ultra tree; skipping the ksu_stop_input_hook_runtime declaration patch"
+          fi
           
           COMMITS_COUNT=$(/usr/bin/git rev-list --count HEAD)
           
@@ -2109,7 +2170,23 @@ runs:
         cd "$COMMON_KERNEL_FOLDER"
 
         chmod +x "$KERNEL_PATCHES_FOLDER/common/usbadb-gate/patches/apply.sh"
-        "$KERNEL_PATCHES_FOLDER/common/usbadb-gate/patches/apply.sh" "$COMMON_KERNEL_FOLDER" "$KSUN_FOLDER"
+        # apply.sh treats an explicit KernelSU path as a promise and exits 1 when
+        # it holds no kernel/runtime/ksud_integration.c. SukiSU-Ultra renamed that
+        # file to kernel/runtime/ksud.c, and the KSU-side patch does not apply to
+        # the renamed file either, so pass the path only when the file is there.
+        # Without it apply.sh takes its documented soft path: the driver still
+        # builds and publishes, but nothing acts on the verdict.
+        usbadb_ksu_arg=""
+        if [ -f "$KSUN_FOLDER/kernel/runtime/ksud_integration.c" ] || [ -f "$KSUN_FOLDER/runtime/ksud_integration.c" ]; then
+          usbadb_ksu_arg="$KSUN_FOLDER"
+        else
+          echo "::warning::No kernel/runtime/ksud_integration.c in this KernelSU tree (SukiSU-Ultra renamed it to kernel/runtime/ksud.c), so the usbadb_gate KernelSU-side trigger cannot be applied. The driver half still builds: it detects and publishes the verdict, but nothing acts on it."
+        fi
+        if [ -n "$usbadb_ksu_arg" ]; then
+          "$KERNEL_PATCHES_FOLDER/common/usbadb-gate/patches/apply.sh" "$COMMON_KERNEL_FOLDER" "$usbadb_ksu_arg"
+        else
+          "$KERNEL_PATCHES_FOLDER/common/usbadb-gate/patches/apply.sh" "$COMMON_KERNEL_FOLDER"
+        fi
 
         cat >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" <<EOF
         CONFIG_USBADB_GATE=y
@@ -2351,7 +2428,16 @@ runs:
         set -euo pipefail
         echo "Add Other tweaks"
         cd "$COMMON_KERNEL_FOLDER"
-        sed -i 's|\$(obj)/config_data\.gz: \$(obj)/config_data FORCE|$(obj)/config_data.gz: arch/arm64/configs/gki2_defconfig FORCE|g' ./kernel/Makefile
+        # gki2_defconfig only exists on the KernelSU-Next path, which snapshots
+        # gki_defconfig into it before adding CONFIG_KSU. Without that file the
+        # rewritten rule has no target and make stops with "No rule to make
+        # target 'arch/arm64/configs/gki2_defconfig'", so only rewrite the rule
+        # when the snapshot is really there.
+        if [ -f arch/arm64/configs/gki2_defconfig ]; then
+          sed -i 's|\$(obj)/config_data\.gz: \$(obj)/config_data FORCE|$(obj)/config_data.gz: arch/arm64/configs/gki2_defconfig FORCE|g' ./kernel/Makefile
+        else
+          echo "gki2_defconfig absent; leaving the stock config_data rule"
+        fi
         sed -i 's/for (p = ksu_susfs_prefixes;/for (const char * const *p = ksu_susfs_prefixes;/' scripts/kallsyms.c
         cat >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" <<EOF
         CONFIG_ZRAM_DEF_COMP="lz4"
@@ -2983,6 +3069,21 @@ runs:
         echo "============================================"
         
         make LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper" O="$OUT" gki_defconfig
+        # Page size, re-asserted after .config is generated from gki_defconfig.
+        # 39-bit VA is 4K-only, so a 16K request without an explicit VA size
+        # would land on Kconfig's 52-bit default at olddefconfig time.
+        if [ "${OP_PAGE_SIZE:-4k}" = "4k" ]; then
+          # Stock gki_defconfig already selects 4K pages and the 39-bit VA.
+          # Touching .config here would only risk diverging from an upstream build.
+          echo " Page size 4k: stock gki_defconfig, .config left untouched"
+        else
+          case "${OP_PAGE_SIZE}" in
+            16k) scripts/config --file "$OUT/.config" -e ARM64_16K_PAGES -d ARM64_4K_PAGES -d ARM64_64K_PAGES -e ARM64_VA_BITS_48 -d ARM64_VA_BITS_39 -d ARM64_VA_BITS_52 ;;
+            64k) scripts/config --file "$OUT/.config" -e ARM64_64K_PAGES -d ARM64_4K_PAGES -d ARM64_16K_PAGES -e ARM64_VA_BITS_48 -d ARM64_VA_BITS_39 -d ARM64_VA_BITS_52 ;;
+            *) echo "::error::Unsupported page_size '${OP_PAGE_SIZE:-}'"; exit 1 ;;
+          esac
+          echo " Page size config applied to $OUT/.config: ${OP_PAGE_SIZE}"
+        fi
         
         if [ "${{ env.OP_SUSFS }}" = true ]; then
           echo "Force-enabling SUSFS configs in $OUT/.config..."
@@ -3089,12 +3190,28 @@ runs:
             exit 1
           fi
           if ! grep -q "^CONFIG_KSU_SUSFS_ENABLE_LOG=y" "$OUT/.config"; then
-            echo "::warning::CONFIG_KSU_SUSFS_ENABLE_LOG missing, forcing on..."
+            echo "::warning::CONFIG_KSU_SUSFS_ENABLE_LOG was dropped, forcing on..."
             scripts/config --file "$OUT/.config" -e KSU_SUSFS_ENABLE_LOG
           fi
-          echo " Verified: CONFIG_KSU_SUSFS=y and CONFIG_KSU_SUSFS_ENABLE_LOG=y are ACTIVE"
+          echo " Verified: CONFIG_KSU_SUSFS=y and CONFIG_KSU_SUSFS_ENABLE_LOG=y"
           echo "============================================"
         fi
+
+        # Page size has to match the phone's real granule. Vendor modules and
+        # vendor userspace are built for it, so a mismatch shows up as modules
+        # that refuse to load or a device that will not boot - not as a build
+        # error. Fail the build here rather than ship a mismatched kernel.
+        case "${OP_PAGE_SIZE:-4k}" in
+          4k) WANT_PAGE_CFG="CONFIG_ARM64_4K_PAGES" ;;
+          16k) WANT_PAGE_CFG="CONFIG_ARM64_16K_PAGES" ;;
+          64k) WANT_PAGE_CFG="CONFIG_ARM64_64K_PAGES" ;;
+        esac
+        if ! grep -q "^${WANT_PAGE_CFG}=y" "$OUT/.config"; then
+          echo "::error::CRITICAL: page_size is '${OP_PAGE_SIZE:-4k}' but ${WANT_PAGE_CFG} is not set in $OUT/.config after olddefconfig!"
+          grep -E '^CONFIG_ARM64_(4K|16K|64K)_PAGES|^CONFIG_ARM64_VA_BITS' "$OUT/.config" || true
+          exit 1
+        fi
+        echo " Verified page size: $(grep -E '^CONFIG_ARM64_(4K|16K|64K)_PAGES=y' "$OUT/.config") / $(grep -E '^CONFIG_ARM64_VA_BITS=[0-9]+' "$OUT/.config" || true)"
 
         # Every feature below is requested by a config flag and applied by a
         # patch or a defconfig append. olddefconfig silently drops anything
@@ -3406,9 +3523,9 @@ runs:
         echo "KERNEL_UNAME=$KERNEL_UNAME" >> "$GITHUB_ENV"
 
         # Binary ABI & boot-invariant verification on the final Image
-        python3 - "$IMG" "${OP_KASAN:-false}" "${KSUMODE:-lkm}" "${OP_SUSFS:-false}" "${OP_KERNEL_VERSION:-6.12}" "${KSU_TYPE_NORM:-SUKISU}" <<'PY'
+        python3 - "$IMG" "${OP_KASAN:-false}" "${KSUMODE:-lkm}" "${OP_SUSFS:-false}" "${OP_KERNEL_VERSION:-6.12}" "${KSU_TYPE_NORM:-SUKISU}" "$COMMON_KERNEL_FOLDER/out/.config" "$COMMON_KERNEL_FOLDER/include/linux/susfs.h" <<'PY'
         import re, sys
-        img_path, kasan, ksumode, susfs, kver, ksutype = sys.argv[1:7]
+        img_path, kasan, ksumode, susfs, kver, ksutype, cfg_path, susfs_hdr = sys.argv[1:9]
         data = open(img_path, "rb").read()
         if kasan == "true":
             if b"\x00kasan_flag_enabled\x00" not in data:
@@ -3430,10 +3547,44 @@ runs:
                     sys.exit(1)
                 print(" Verified: builtin KernelSU-Next init and Inline (SuSFS) hook mode present in Image")
         if susfs == "true":
-            if b"susfs is initialized!" not in data:
-                print("::error::SUSFS init string missing from Image", file=sys.stderr)
-                sys.exit(1)
-            print(" Verified: SUSFS init present in Image")
+            # "susfs is initialized!" goes through SUSFS_LOGI, which is compiled
+            # out when CONFIG_KSU_SUSFS_ENABLE_LOG is off. Logging-off builds are
+            # also meant to carry no fixed detection string in the Image, so
+            # verify the feature another way there: the resolved config plus the
+            # SUSFS version define in the built tree.
+            logging_on = True
+            try:
+                with open(cfg_path, "r", errors="ignore") as fh:
+                    logging_on = any(l.strip() == "CONFIG_KSU_SUSFS_ENABLE_LOG=y" for l in fh)
+            except OSError:
+                pass
+            if logging_on:
+                if b"susfs is initialized!" not in data:
+                    print("::error::SUSFS init string missing from Image", file=sys.stderr)
+                    sys.exit(1)
+                print(" Verified: SUSFS init present in Image")
+            else:
+                susfs_cfg = False
+                try:
+                    with open(cfg_path, "r", errors="ignore") as fh:
+                        susfs_cfg = any(l.strip() == "CONFIG_KSU_SUSFS=y" for l in fh)
+                except OSError:
+                    pass
+                if not susfs_cfg:
+                    print("::error::CONFIG_KSU_SUSFS=y missing from the resolved .config", file=sys.stderr)
+                    sys.exit(1)
+                susfs_ver = ""
+                try:
+                    with open(susfs_hdr, "r", errors="ignore") as fh:
+                        m = re.search(r'#define\s+SUSFS_VERSION\s+"([^"]+)"', fh.read())
+                        susfs_ver = m.group(1) if m else ""
+                except OSError:
+                    pass
+                if not susfs_ver:
+                    print("::error::SUSFS_VERSION not found in the built tree's include/linux/susfs.h", file=sys.stderr)
+                    sys.exit(1)
+                print("::warning::SUSFS banner check skipped: CONFIG_KSU_SUSFS_ENABLE_LOG is off, so the Image carries no \"susfs is initialized!\" string by design. Verified instead: CONFIG_KSU_SUSFS=y in the resolved .config and SUSFS_VERSION " + susfs_ver + " in include/linux/susfs.h")
+                print(" Verified: SUSFS " + susfs_ver + " compiled in with logging off (no banner string in Image)")
         PY
         
         printf 'warnings_count=%s\n' "$WARNINGS_COUNT" >> "$GITHUB_OUTPUT"
@@ -3780,6 +3931,7 @@ runs:
           echo "Droidspaces: ${{ env.OP_DS }}"
           echo "Faster SDP Charging Support: ${{ env.OP_SDP900MA }}"
           echo "USB based ADB gating support: ${{ env.OP_USBADB_GATE }}"
+          echo "Page size: ${OP_PAGE_SIZE:-4k}"
           echo "CVE Backports: 5 (6.12.69)"
           echo ""
           echo "Image SHA256: ${{ steps.collect_stats.outputs.image_sha256 }}"
@@ -3836,6 +3988,7 @@ runs:
           echo "| Subsystem / Feature | Value |"
           echo "|---------|--------|"
           echo "| **Feature Tag** | \`${FEATURE_TAG:-unknown}\` |"
+          echo "| **Page size** | ${OP_PAGE_SIZE:-4k} |"
           echo "| **BORE Scheduler** | ${OP_BORE:-false} |"
           echo "| **ADIOS I/O Scheduler** | ${OP_ADIOS:-false} |"
           echo "| **DAMON Memory Monitor** | ${OP_DAMON:-false} |"
