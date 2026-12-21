@@ -1314,7 +1314,14 @@ runs:
 
           git submodule update --init --recursive
           cd KernelSU-Next/kernel
-          sed -i 's/static void stop_execve_hook();/static void stop_execve_hook();\nvoid ksu_stop_input_hook_runtime(void);/' runtime/ksud_integration.c
+          # runtime/ksud_integration.c is gone from newer SukiSU-Ultra trees. A
+          # missing file must not kill the build under set -e, so skip the
+          # declaration patch and say so.
+          if [ -f runtime/ksud_integration.c ]; then
+            sed -i 's/static void stop_execve_hook();/static void stop_execve_hook();\nvoid ksu_stop_input_hook_runtime(void);/' runtime/ksud_integration.c
+          else
+            echo "::warning::runtime/ksud_integration.c not present in this SukiSU-Ultra tree; skipping the ksu_stop_input_hook_runtime declaration patch"
+          fi
           
           COMMITS_COUNT=$(/usr/bin/git rev-list --count HEAD)
           
@@ -1552,6 +1559,22 @@ runs:
           echo " Applied SUSFS kernel-files overlay (selinux_hide + priority_uid_filter)"
         else
           echo " SUSFS kernel-files overlay not applicable (already newer or different base)"
+        fi
+        # A build with CONFIG_KSU_SUSFS_ENABLE_LOG=n does not compile without this:
+        # fs/susfs.c defines SUSFS_LOGI_RL and SUSFS_LOGE_RL only inside
+        # #ifdef CONFIG_KSU_SUSFS_ENABLE_LOG, while the #else branch defines
+        # SUSFS_LOGI and SUSFS_LOGE alone, and susfs.c still calls SUSFS_LOGI_RL
+        # (lines 82 and 153). Add the missing no-op stubs to the logging-off
+        # branch of the SUSFS folder, before its files are copied into the tree.
+        susfs_logoff_patch="${GITHUB_ACTION_PATH}/patches/susfs-logoff-stubs.patch"
+        if patch -p1 --dry-run --forward -d "$SUSFS_FOLDER" < "$susfs_logoff_patch" >/dev/null 2>&1; then
+          patch -p1 --forward -d "$SUSFS_FOLDER" < "$susfs_logoff_patch"
+          echo " Applied SUSFS logging-off stubs (SUSFS_LOGI_RL, SUSFS_LOGE_RL)"
+        elif grep -q 'define SUSFS_LOGI_RL(fmt, ...) do {} while (0)' "$SUSFS_FOLDER/kernel_patches/fs/susfs.c"; then
+          echo " SUSFS logging-off stubs already present"
+        else
+          echo "::error::Could not add the SUSFS logging-off stubs to $SUSFS_FOLDER/kernel_patches/fs/susfs.c. A build with CONFIG_KSU_SUSFS_ENABLE_LOG=n would fail with \"call to undeclared function 'SUSFS_LOGI_RL'\"."
+          exit 1
         fi
         cp "$SUSFS_FOLDER/kernel_patches/fs/"* "$COMMON_KERNEL_FOLDER/fs/"
         cp "$SUSFS_FOLDER/kernel_patches/include/linux/"* "$COMMON_KERNEL_FOLDER/include/linux/"
