@@ -3517,9 +3517,9 @@ runs:
         echo "KERNEL_UNAME=$KERNEL_UNAME" >> "$GITHUB_ENV"
 
         # Binary ABI & boot-invariant verification on the final Image
-        python3 - "$IMG" "${OP_KASAN:-false}" "${KSUMODE:-lkm}" "${OP_SUSFS:-false}" "${OP_KERNEL_VERSION:-6.12}" "${KSU_TYPE_NORM:-SUKISU}" <<'PY'
+        python3 - "$IMG" "${OP_KASAN:-false}" "${KSUMODE:-lkm}" "${OP_SUSFS:-false}" "${OP_KERNEL_VERSION:-6.12}" "${KSU_TYPE_NORM:-SUKISU}" "$COMMON_KERNEL_FOLDER/out/.config" "$COMMON_KERNEL_FOLDER/include/linux/susfs.h" <<'PY'
         import re, sys
-        img_path, kasan, ksumode, susfs, kver, ksutype = sys.argv[1:7]
+        img_path, kasan, ksumode, susfs, kver, ksutype, cfg_path, susfs_hdr = sys.argv[1:9]
         data = open(img_path, "rb").read()
         if kasan == "true":
             if b"\x00kasan_flag_enabled\x00" not in data:
@@ -3541,10 +3541,44 @@ runs:
                     sys.exit(1)
                 print(" Verified: builtin KernelSU-Next init and Inline (SuSFS) hook mode present in Image")
         if susfs == "true":
-            if b"susfs is initialized!" not in data:
-                print("::error::SUSFS init string missing from Image", file=sys.stderr)
-                sys.exit(1)
-            print(" Verified: SUSFS init present in Image")
+            # "susfs is initialized!" goes through SUSFS_LOGI, which is compiled
+            # out when CONFIG_KSU_SUSFS_ENABLE_LOG is off. Logging-off builds are
+            # also meant to carry no fixed detection string in the Image, so
+            # verify the feature another way there: the resolved config plus the
+            # SUSFS version define in the built tree.
+            logging_on = False
+            try:
+                with open(cfg_path, "r", errors="ignore") as fh:
+                    logging_on = any(l.strip() == "CONFIG_KSU_SUSFS_ENABLE_LOG=y" for l in fh)
+            except OSError:
+                pass
+            if logging_on:
+                if b"susfs is initialized!" not in data:
+                    print("::error::SUSFS init string missing from Image", file=sys.stderr)
+                    sys.exit(1)
+                print(" Verified: SUSFS init present in Image")
+            else:
+                susfs_cfg = False
+                try:
+                    with open(cfg_path, "r", errors="ignore") as fh:
+                        susfs_cfg = any(l.strip() == "CONFIG_KSU_SUSFS=y" for l in fh)
+                except OSError:
+                    pass
+                if not susfs_cfg:
+                    print("::error::CONFIG_KSU_SUSFS=y missing from the resolved .config", file=sys.stderr)
+                    sys.exit(1)
+                susfs_ver = ""
+                try:
+                    with open(susfs_hdr, "r", errors="ignore") as fh:
+                        m = re.search(r'#define\s+SUSFS_VERSION\s+"([^"]+)"', fh.read())
+                        susfs_ver = m.group(1) if m else ""
+                except OSError:
+                    pass
+                if not susfs_ver:
+                    print("::error::SUSFS_VERSION not found in the built tree's include/linux/susfs.h", file=sys.stderr)
+                    sys.exit(1)
+                print("::warning::SUSFS banner check skipped: CONFIG_KSU_SUSFS_ENABLE_LOG is off, so the Image carries no \"susfs is initialized!\" string by design. Verified instead: CONFIG_KSU_SUSFS=y in the resolved .config and SUSFS_VERSION " + susfs_ver + " in include/linux/susfs.h")
+                print(" Verified: SUSFS " + susfs_ver + " compiled in with logging off (no banner string in Image)")
         PY
         
         printf 'warnings_count=%s\n' "$WARNINGS_COUNT" >> "$GITHUB_OUTPUT"
