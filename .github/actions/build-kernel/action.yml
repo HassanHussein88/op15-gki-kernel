@@ -2178,7 +2178,23 @@ runs:
         cd "$COMMON_KERNEL_FOLDER"
 
         chmod +x "$KERNEL_PATCHES_FOLDER/common/usbadb-gate/patches/apply.sh"
-        "$KERNEL_PATCHES_FOLDER/common/usbadb-gate/patches/apply.sh" "$COMMON_KERNEL_FOLDER" "$KSUN_FOLDER"
+        # apply.sh treats an explicit KernelSU path as a promise and exits 1 when
+        # it holds no kernel/runtime/ksud_integration.c. SukiSU-Ultra renamed that
+        # file to kernel/runtime/ksud.c, and the KSU-side patch does not apply to
+        # the renamed file either, so pass the path only when the file is there.
+        # Without it apply.sh takes its documented soft path: the driver still
+        # builds and publishes, but nothing acts on the verdict.
+        usbadb_ksu_arg=""
+        if [ -f "$KSUN_FOLDER/kernel/runtime/ksud_integration.c" ] || [ -f "$KSUN_FOLDER/runtime/ksud_integration.c" ]; then
+          usbadb_ksu_arg="$KSUN_FOLDER"
+        else
+          echo "::warning::No kernel/runtime/ksud_integration.c in this KernelSU tree (SukiSU-Ultra renamed it to kernel/runtime/ksud.c), so the usbadb_gate KernelSU-side trigger cannot be applied. The driver half still builds: it detects and publishes the verdict, but nothing acts on it."
+        fi
+        if [ -n "$usbadb_ksu_arg" ]; then
+          "$KERNEL_PATCHES_FOLDER/common/usbadb-gate/patches/apply.sh" "$COMMON_KERNEL_FOLDER" "$usbadb_ksu_arg"
+        else
+          "$KERNEL_PATCHES_FOLDER/common/usbadb-gate/patches/apply.sh" "$COMMON_KERNEL_FOLDER"
+        fi
 
         cat >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" <<EOF
         CONFIG_USBADB_GATE=y
