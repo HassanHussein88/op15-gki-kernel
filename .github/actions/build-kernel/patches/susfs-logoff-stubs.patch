@@ -1,0 +1,13 @@
+diff --git a/kernel_patches/fs/susfs.c b/kernel_patches/fs/susfs.c
+index 601426e..ef2b658 100644
+--- a/kernel_patches/fs/susfs.c
++++ b/kernel_patches/fs/susfs.c
+@@ -45,6 +45,8 @@ DEFINE_STATIC_KEY_TRUE(susfs_is_log_enabled);
+ #else
+ #define SUSFS_LOGI(fmt, ...) 
+ #define SUSFS_LOGE(fmt, ...) 
++#define SUSFS_LOGI_RL(fmt, ...) do {} while (0)
++#define SUSFS_LOGE_RL(fmt, ...) do {} while (0)
+ #endif
+ 
+ /* selinux hide */
