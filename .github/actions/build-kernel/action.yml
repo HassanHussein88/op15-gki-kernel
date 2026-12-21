@@ -1081,6 +1081,14 @@ runs:
         set -euo pipefail
         echo "::group::Set kernel page size"
         PAGE_SIZE="${OP_PAGE_SIZE:-4k}"
+        # A 4K build is the stock configuration: gki_defconfig already selects
+        # CONFIG_ARM64_4K_PAGES and the 39-bit VA. Leave both defconfigs exactly
+        # as upstream ships them, so the resolved .config matches an upstream build.
+        if [ "$PAGE_SIZE" = "4k" ]; then
+          echo " Page size: 4k (stock gki_defconfig, nothing to change)"
+          echo "::endgroup::"
+          exit 0
+        fi
         case "$PAGE_SIZE" in
           4k)
             PAGE_CFG="ARM64_4K_PAGES"
@@ -3080,13 +3088,18 @@ runs:
         # Page size, re-asserted after .config is generated from gki_defconfig.
         # 39-bit VA is 4K-only, so a 16K request without an explicit VA size
         # would land on Kconfig's 52-bit default at olddefconfig time.
-        case "${OP_PAGE_SIZE:-4k}" in
-          4k) scripts/config --file "$OUT/.config" -e ARM64_4K_PAGES -d ARM64_16K_PAGES -d ARM64_64K_PAGES -e ARM64_VA_BITS_39 -d ARM64_VA_BITS_48 -d ARM64_VA_BITS_52 ;;
-          16k) scripts/config --file "$OUT/.config" -e ARM64_16K_PAGES -d ARM64_4K_PAGES -d ARM64_64K_PAGES -e ARM64_VA_BITS_48 -d ARM64_VA_BITS_39 -d ARM64_VA_BITS_52 ;;
-          64k) scripts/config --file "$OUT/.config" -e ARM64_64K_PAGES -d ARM64_4K_PAGES -d ARM64_16K_PAGES -e ARM64_VA_BITS_48 -d ARM64_VA_BITS_39 -d ARM64_VA_BITS_52 ;;
-          *) echo "::error::Unsupported page_size '${OP_PAGE_SIZE:-}'"; exit 1 ;;
-        esac
-        echo " Page size config applied to $OUT/.config: ${OP_PAGE_SIZE:-4k}"
+        if [ "${OP_PAGE_SIZE:-4k}" = "4k" ]; then
+          # Stock gki_defconfig already selects 4K pages and the 39-bit VA.
+          # Touching .config here would only risk diverging from an upstream build.
+          echo " Page size 4k: stock gki_defconfig, .config left untouched"
+        else
+          case "${OP_PAGE_SIZE}" in
+            16k) scripts/config --file "$OUT/.config" -e ARM64_16K_PAGES -d ARM64_4K_PAGES -d ARM64_64K_PAGES -e ARM64_VA_BITS_48 -d ARM64_VA_BITS_39 -d ARM64_VA_BITS_52 ;;
+            64k) scripts/config --file "$OUT/.config" -e ARM64_64K_PAGES -d ARM64_4K_PAGES -d ARM64_16K_PAGES -e ARM64_VA_BITS_48 -d ARM64_VA_BITS_39 -d ARM64_VA_BITS_52 ;;
+            *) echo "::error::Unsupported page_size '${OP_PAGE_SIZE:-}'"; exit 1 ;;
+          esac
+          echo " Page size config applied to $OUT/.config: ${OP_PAGE_SIZE}"
+        fi
         
         if [ "${{ env.OP_SUSFS }}" = true ]; then
           echo "Force-enabling SUSFS configs in $OUT/.config..."
