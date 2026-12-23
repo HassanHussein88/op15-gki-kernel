@@ -2610,5 +2610,26 @@ else
   echo "::warning::Could not locate KSU Kconfig to verify SUSFS defconfig options"
 fi
 
+# --- SukiSU main already defines struct user_arg_ptr in kernel/runtime/ksud_integration.c.
+# The SUSFS enable patch adds the same struct to kernel/runtime/ksud.h, and
+# ksud_integration.c includes that header, so the compiler sees two definitions:
+#   error: redefinition of 'user_arg_ptr' (previously defined in runtime/ksud.h)
+# Keep the header's copy and drop the local one.
+_ksi="$KSU_FOLDER/kernel/runtime/ksud_integration.c"
+_ksh="$KSU_FOLDER/kernel/runtime/ksud.h"
+if [ -f "$_ksi" ] && [ -f "$_ksh" ] && grep -q 'struct user_arg_ptr {' "$_ksh" && grep -q 'struct user_arg_ptr {' "$_ksi"; then
+  python3 - "$_ksi" <<'PYDEDUPE'
+import re, sys
+p = sys.argv[1]
+t = open(p).read()
+m = re.search(r"struct user_arg_ptr \{.*?\n\};\n", t, re.S)
+if m:
+    open(p, "w").write(t[:m.start()] + t[m.end():])
+    print("dedupe: removed the local struct user_arg_ptr from ksud_integration.c (ksud.h owns it now)")
+else:
+    print("dedupe: no local struct user_arg_ptr block found to remove")
+PYDEDUPE
+fi
+
 echo "✅ SUSFS patches applied successfully"
 echo "::endgroup::"
