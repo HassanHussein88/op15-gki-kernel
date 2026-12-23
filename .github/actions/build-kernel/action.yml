@@ -1184,6 +1184,10 @@ runs:
           echo "Adding SukiSU Ultra (Legacy Built-in)..."
           KSU_INPUT="${{ inputs.ksu_branch_or_hash }}"
           SUKISU_URL="https://github.com/SukiSU-Nova/SukiSU-Nova.git"
+          # Upstream's own Forgejo is authoritative and runs ahead of the GitHub
+          # mirror (v3.0.1's commits landed there first). Fall back to it when the
+          # requested ref is not on GitHub yet.
+          SUKISU_UPSTREAM_URL="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git"
 
           # Clone directly from GitHub with full history so rev-list --count
           # keeps accurate KSU_VERSION numbering, and fail if the requested
@@ -1197,7 +1201,8 @@ runs:
             echo "Checked out latest tag: $latest_tag"
           else
             if ! git -C KernelSU checkout -f "$KSU_INPUT" 2>/dev/null; then
-              git -C KernelSU fetch origin "$KSU_INPUT"
+              git -C KernelSU fetch origin "$KSU_INPUT" || \
+                git -C KernelSU fetch "$SUKISU_UPSTREAM_URL" "$KSU_INPUT"
               git -C KernelSU checkout -f FETCH_HEAD
             fi
             if [[ "$KSU_INPUT" =~ ^[0-9a-f]{40}$ ]]; then
