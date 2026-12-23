@@ -1297,11 +1297,18 @@ runs:
           
           if [ $COMMITS_COUNT -lt 2684 ]; then
             BASE_VERSION=10200
+            VERSION_OFFSET=0
           else
             BASE_VERSION=30000
+            # SukiSU's own Kbuild adds VERSION_OFFSET (996) on top of the commit
+            # count. Mirror it here so the compiled driver reports the same number
+            # upstream and the reference builds do (4202 + 30000 + 996 = 35198)
+            # instead of the bare count (34202), which reads as older than the
+            # v3.0.0 manager.
+            VERSION_OFFSET=996
           fi
           
-          KSU_VERSION=$(expr $COMMITS_COUNT "+" $BASE_VERSION)
+          KSU_VERSION=$(expr $COMMITS_COUNT "+" $BASE_VERSION "+" $VERSION_OFFSET)
           sed -i "s/DKSU_VERSION=11998/DKSU_VERSION=${KSU_VERSION}/" Makefile 2>/dev/null || true
           if [ -f Kbuild ] && ! grep -qF 'KSU_VERSION=' Kbuild; then
             echo "ccflags-y += -DKSU_VERSION=${KSU_VERSION} -DKSU_VERSION_OVERRIDE=${KSU_VERSION}" >> Kbuild
