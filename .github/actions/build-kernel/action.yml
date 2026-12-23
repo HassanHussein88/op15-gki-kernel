@@ -1266,6 +1266,23 @@ runs:
             echo " Forced absolute KSU_KERNEL_DIR for preinit runner"
           fi
 
+          # main's Kbuild anchors KSU_KERNEL_DIR on $(srctree)/$(src), which in an
+          # out-of-tree (O=out) build resolves to a relative path, so the preinit
+          # runner rule dies with "No rule to make target
+          # '../../drivers/kernelsu/preinit/runner/runner.c'". Anchor it on the
+          # Kbuild's own absolute directory instead.
+          if [ -f "$(pwd)/KernelSU/kernel/Kbuild" ]; then
+            sed -i \
+              -e 's|^KSU_KERNEL_DIR := $(srctree)/$(src)$|KSU_KERNEL_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))|' \
+              -e 's|^KSU_KERNEL_DIR := $(src)$|KSU_KERNEL_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))|' \
+              "$(pwd)/KernelSU/kernel/Kbuild"
+            if grep -q 'KSU_KERNEL_DIR := $(patsubst' "$(pwd)/KernelSU/kernel/Kbuild"; then
+              echo " Anchored KSU_KERNEL_DIR on the Kbuild directory (out-of-tree preinit fix)"
+            else
+              echo "::warning::Could not anchor KSU_KERNEL_DIR in KernelSU/kernel/Kbuild"
+            fi
+          fi
+
           git submodule update --init --recursive
           cd KernelSU-Next/kernel
           # runtime/ksud_integration.c is gone from newer SukiSU trees (renamed to
