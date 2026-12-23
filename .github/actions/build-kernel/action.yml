@@ -1183,7 +1183,7 @@ runs:
         else
           echo "Adding SukiSU Ultra (Legacy Built-in)..."
           KSU_INPUT="${{ inputs.ksu_branch_or_hash }}"
-          SUKISU_URL="https://github.com/SukiSU-Ultra/SukiSU-Ultra.git"
+          SUKISU_URL="https://github.com/SukiSU-Nova/SukiSU-Nova.git"
 
           # Clone directly from GitHub with full history so rev-list --count
           # keeps accurate KSU_VERSION numbering, and fail if the requested
@@ -1268,7 +1268,13 @@ runs:
 
           git submodule update --init --recursive
           cd KernelSU-Next/kernel
-          sed -i 's/static void stop_execve_hook();/static void stop_execve_hook();\nvoid ksu_stop_input_hook_runtime(void);/' runtime/ksud_integration.c
+          # runtime/ksud_integration.c is gone from newer SukiSU trees (renamed to
+          # runtime/ksud.c). A missing file must not kill the build under set -e.
+          if [ -f runtime/ksud_integration.c ]; then
+            sed -i 's/static void stop_execve_hook();/static void stop_execve_hook();\nvoid ksu_stop_input_hook_runtime(void);/' runtime/ksud_integration.c
+          else
+            echo "::warning::runtime/ksud_integration.c not present in this SukiSU tree; skipping the ksu_stop_input_hook_runtime declaration patch"
+          fi
           
           COMMITS_COUNT=$(/usr/bin/git rev-list --count HEAD)
           
@@ -1305,8 +1311,15 @@ runs:
           echo "KSU_COMMIT_SHA=$KSU_COMMIT_SHA" >> $GITHUB_ENV
           
           echo "Add SukiSU-Ultra Configuration Settings"
+          # SukiSU 'main' hooks the kernel with kprobes + the sys_enter tracepoint and
+          # needs EXT4_FS; both are GKI defaults, written explicitly so olddefconfig
+          # cannot drop them silently.
           printf '%s\n' \
             'CONFIG_KSU=y' \
+            'CONFIG_KPROBES=y' \
+            'CONFIG_KRETPROBES=y' \
+            'CONFIG_HAVE_SYSCALL_TRACEPOINTS=y' \
+            'CONFIG_EXT4_FS=y' \
             >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
           
           echo "SukiSU-Ultra" >> "${ARTIFACTS_FOLDER}/${OP_MODEL}_${OP_OS_VERSION}.txt"
@@ -1490,6 +1503,16 @@ runs:
         echo "::group::Apply SUSFS patches"
         if [ "${KSUMODE:-lkm}" = "lkm" ]; then
           echo " LKM Mode Active: GKI kernel will be patched with SUSFS hooks, while SukiSU-Ultra is loaded as an LKM module."
+        fi
+
+        if [ "${KSU_TYPE_NORM:-}" = "SUKISU" ] && [ -f "$GITHUB_ACTION_PATH/apply_susfs_nms.sh" ]; then
+          echo " SukiSU: handing the whole SUSFS integration to apply_susfs_nms.sh (main/kprobe tree)"
+          export KERNEL_PLATFORM_FOLDER="${KERNEL_PLATFORM_FOLDER:-$KERNEL_PLATFORM_DIR}"
+          export ANDROID_VER_LOCAL="${ANDROID_VER_LOCAL:-${ANDROID_VER:-android16}}"
+          export KERNEL_VER_LOCAL="${KERNEL_VER_LOCAL:-${KERNEL_VER:-6.12}}"
+          bash "$GITHUB_ACTION_PATH/apply_susfs_nms.sh"
+          echo "::endgroup::"
+          exit 0
         fi
 
         cd "$KERNEL_PLATFORM_FOLDER"
@@ -2109,7 +2132,18 @@ runs:
         cd "$COMMON_KERNEL_FOLDER"
 
         chmod +x "$KERNEL_PATCHES_FOLDER/common/usbadb-gate/patches/apply.sh"
-        "$KERNEL_PATCHES_FOLDER/common/usbadb-gate/patches/apply.sh" "$COMMON_KERNEL_FOLDER" "$KSUN_FOLDER"
+        # apply.sh exits 1 when handed a KernelSU path without kernel/runtime/ksud_integration.c.
+        usbadb_ksu_arg=""
+        if [ -f "$KSUN_FOLDER/kernel/runtime/ksud_integration.c" ] || [ -f "$KSUN_FOLDER/runtime/ksud_integration.c" ]; then
+          usbadb_ksu_arg="$KSUN_FOLDER"
+        else
+          echo "::warning::No kernel/runtime/ksud_integration.c in this KernelSU tree; usbadb_gate KSU-side trigger skipped."
+        fi
+        if [ -n "$usbadb_ksu_arg" ]; then
+          "$KERNEL_PATCHES_FOLDER/common/usbadb-gate/patches/apply.sh" "$COMMON_KERNEL_FOLDER" "$usbadb_ksu_arg"
+        else
+          "$KERNEL_PATCHES_FOLDER/common/usbadb-gate/patches/apply.sh" "$COMMON_KERNEL_FOLDER"
+        fi
 
         cat >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" <<EOF
         CONFIG_USBADB_GATE=y
@@ -2351,7 +2385,12 @@ runs:
         set -euo pipefail
         echo "Add Other tweaks"
         cd "$COMMON_KERNEL_FOLDER"
-        sed -i 's|\$(obj)/config_data\.gz: \$(obj)/config_data FORCE|$(obj)/config_data.gz: arch/arm64/configs/gki2_defconfig FORCE|g' ./kernel/Makefile
+        # gki2_defconfig only exists on the KernelSU-Next path; without it the rule has no target.
+        if [ -f arch/arm64/configs/gki2_defconfig ]; then
+          sed -i 's|\$(obj)/config_data\.gz: \$(obj)/config_data FORCE|$(obj)/config_data.gz: arch/arm64/configs/gki2_defconfig FORCE|g' ./kernel/Makefile
+        else
+          echo "gki2_defconfig absent; leaving the stock config_data rule"
+        fi
         sed -i 's/for (p = ksu_susfs_prefixes;/for (const char * const *p = ksu_susfs_prefixes;/' scripts/kallsyms.c
         cat >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" <<EOF
         CONFIG_ZRAM_DEF_COMP="lz4"
@@ -3417,10 +3456,15 @@ runs:
             print(" Verified: kasan_flag_enabled present in Image")
         if ksumode != "lkm" and kver == "6.12":
             if ksutype == "SUKISU":
-                if b"LSM hooks initialized." not in data:
-                    print("::error::SukiSU-Ultra builtin LSM hook init string missing from Image", file=sys.stderr)
+                # builtin branch registers an LSM and prints "LSM hooks initialized.";
+                # the main branch hooks with kprobes and prints the KernelSU banner.
+                if b"LSM hooks initialized." in data:
+                    print(" Verified: SukiSU builtin (manual LSM hook) init present in Image")
+                elif b"welcome to KernelSU version" in data:
+                    print(" Verified: SukiSU main (kprobe hook) init present in Image")
+                else:
+                    print("::error::SukiSU init string missing from Image (neither 'LSM hooks initialized.' nor 'welcome to KernelSU version')", file=sys.stderr)
                     sys.exit(1)
-                print(" Verified: builtin SukiSU-Ultra LSM hook init present in Image")
             else:
                 if b"welcome to KernelSU version" not in data:
                     print("::error::KernelSU-Next builtin init string missing from Image", file=sys.stderr)
