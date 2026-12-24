@@ -5,6 +5,8 @@ name: Build BreKSU manager APK
 # APK has to be built from BreKSU source; no APK is published upstream.
 on:
   workflow_dispatch:
+  push:
+    branches: [breksu-manager-build]
 
 jobs:
   build:
