@@ -178,6 +178,7 @@ jobs:
                   if . == "SUKISU" or . == "SUKISU-ULTRA" or . == "SUKISU_ULTRA" then "SUKISU"
                   elif . == "KSUN" or . == "KERNELSU-NEXT" or . == "KERNELSU_NEXT" or . == "NEXT" then "KSUN"
                   elif . == "KSU" or . == "KERNELSU" then "KSU"
+                  elif . == "BREKSU" then "BREKSU"
                   else error("Unsupported ksu_type: " + .)
                   end
                 ) |
@@ -185,6 +186,7 @@ jobs:
                   if .type == "SUKISU" then .hash = "builtin"
                   elif .type == "KSUN" then .hash = "dev"
                   elif .type == "KSU" then .hash = "main"
+                  elif .type == "BREKSU" then .hash = "abcf79c3f36f3890ac6a8692dcfd22f144c56bc7"
                   else .hash end
                 else . end
               else error("No type found") end
@@ -317,6 +319,7 @@ jobs:
               SUKISU) echo "SukiSU-Ultra SukiSU-Ultra" ;;
               KSUN)   echo "KernelSU-Next KernelSU-Next" ;;
               KSU)    echo "tiann KernelSU" ;;
+              BREKSU) echo "rrr333nnn333 BreKSU" ;;
               *)      echo "::error::Unknown ksu_type '$1'" >&2; exit 1 ;;
             esac
           }
@@ -724,7 +727,7 @@ jobs:
           if-no-files-found: warn
 
   build-A16:
-    name: build-A16 (${{ matrix.model }}, ${{ matrix.ksu_type == 'SUKISU' && 'SukiSU-Ultra' || (matrix.ksu_type == 'KSUN' && 'KernelSU-Next' || matrix.ksu_type) }})
+    name: build-A16 (${{ matrix.model }}, ${{ matrix.ksu_type == 'SUKISU' && 'SukiSU-Ultra' || (matrix.ksu_type == 'KSUN' && 'KernelSU-Next' || (matrix.ksu_type == 'BREKSU' && 'BreKSU' || matrix.ksu_type)) }})
     needs: [set-op-model, prepare_ccache, mirror_toolchain]
     if: |
       !cancelled() &&
@@ -934,7 +937,7 @@ jobs:
           ksu_summaries = []
           for data, _, _ in builds:
               k = data.get("ksu", {})
-              kvar = k.get("variant") or ("SukiSU-Ultra" if k.get("type") == "SUKISU" else ("KernelSU-Next" if k.get("type") == "KSUN" else k.get("type", "KSU")))
+              kvar = k.get("variant") or ("SukiSU-Ultra" if k.get("type") == "SUKISU" else ("KernelSU-Next" if k.get("type") == "KSUN" else ("BreKSU" if k.get("type") == "BREKSU" else k.get("type", "KSU"))))
               kver = k.get("version") or "unknown"
               entry = f"{kvar} {kver}"
               if entry not in ksu_summaries:
@@ -944,7 +947,7 @@ jobs:
           variant_names = []
           for data, _, _ in builds:
               k = data.get("ksu", {})
-              kvar = k.get("variant") or ("SukiSU-Ultra" if k.get("type") == "SUKISU" else ("KernelSU-Next" if k.get("type") == "KSUN" else k.get("type", "KSU")))
+              kvar = k.get("variant") or ("SukiSU-Ultra" if k.get("type") == "SUKISU" else ("KernelSU-Next" if k.get("type") == "KSUN" else ("BreKSU" if k.get("type") == "BREKSU" else k.get("type", "KSU"))))
               if kvar not in variant_names:
                   variant_names.append(kvar)
           title_variants = " / ".join(variant_names) if variant_names else "SukiSU-Ultra & KernelSU-Next"
@@ -967,7 +970,7 @@ jobs:
               kern = data.get("kernel", {})
               art = data.get("artifact", {})
               k = data.get("ksu", {})
-              kvar = k.get("variant") or ("SukiSU-Ultra" if k.get("type") == "SUKISU" else ("KernelSU-Next" if k.get("type") == "KSUN" else k.get("type", "KSU")))
+              kvar = k.get("variant") or ("SukiSU-Ultra" if k.get("type") == "SUKISU" else ("KernelSU-Next" if k.get("type") == "KSUN" else ("BreKSU" if k.get("type") == "BREKSU" else k.get("type", "KSU"))))
               kver = k.get("version") or "unknown"
               zname = art.get("zip_name", "")
               zurl = f"https://github.com/{repo_owner}/{repo_name}/releases/download/{new_tag}/{zname}"
@@ -1064,7 +1067,7 @@ jobs:
               "",
               "## Flashing",
               "",
-              f"Back up stock `boot` and `init_boot` before flashing. If switching from SukiSU LKM (`init_boot` patched) to a `builtin` kernel, restore stock `init_boot` first. Flash the zip with [Kernel Flasher](https://github.com/fatalcoder524/KernelFlasher) or [Horizon Kernel Flasher](https://github.com/libxzr/HorizonKernelFlasher), reboot, then install the matching manager APK ([SukiSU-Nova]({sukisu_apk_url}) or {ksun_mgr_note}).",
+              f"Back up stock `boot` and `init_boot` before flashing. If switching from SukiSU LKM (`init_boot` patched) to a `builtin` kernel, restore stock `init_boot` first. Flash the zip with [Kernel Flasher](https://github.com/fatalcoder524/KernelFlasher) or [Horizon Kernel Flasher](https://github.com/libxzr/HorizonKernelFlasher), reboot, then install the matching manager APK ([SukiSU-Nova]({sukisu_apk_url}) or {ksun_mgr_note}). The BreKSU variant needs its own manager (`com.rrr333nnn333.breksu`), built from [BreKSU](https://github.com/rrr333nnn333/BreKSU) with the dummy keystore its kernel pins: no APK is published for it, so it ships separately with this build.",
               "",
               "## Changelog",
               "",

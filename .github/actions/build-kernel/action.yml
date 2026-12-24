@@ -6,7 +6,7 @@ inputs:
     description: 'JSON string containing full device config'
     required: true
   ksu_type:
-    description: 'Select root type: SUKISU (SukiSU-Ultra), KSUN (KernelSU-Next), or KSU (KernelSU)'
+    description: 'Select root type: SUKISU (SukiSU-Ultra), KSUN (KernelSU-Next), KSU (KernelSU), or BREKSU (BreKSU)'
     required: true
   ksu_branch_or_hash:
     description: 'Root branch or commit hash (empty = auto-detect by ksu_type)'
@@ -408,8 +408,13 @@ runs:
             ksu_variant_tag="KSU"
             ksu_variant_name="KernelSU"
             ;;
+          BREKSU)
+            ksu_type_norm="BREKSU"
+            ksu_variant_tag="BreKSU"
+            ksu_variant_name="BreKSU"
+            ;;
           *)
-            errors+=("Input 'ksu_type' must be SUKISU, KSUN, or KSU. Got: '${{ inputs.ksu_type }}'")
+            errors+=("Input 'ksu_type' must be SUKISU, KSUN, KSU, or BREKSU. Got: '${{ inputs.ksu_type }}'")
             ksu_type_norm="SUKISU"
             ksu_variant_tag="SukiSU"
             ksu_variant_name="SukiSU-Ultra"
@@ -1495,6 +1500,80 @@ runs:
         echo " SukiSU-Ultra added (commit: ${KSU_COMMIT_SHA:0:8})"
         echo "::endgroup::"
 
+    - name: Add BreKSU
+      shell: bash
+      if: ${{ env.KSU_TYPE_NORM == 'BREKSU' }}
+      run: |
+        set -euo pipefail
+        echo "::group::Add BreKSU"
+        cd "$KERNEL_PLATFORM_FOLDER"
+        echo "Adding BreKSU..."
+
+        # BreKSU is a rebrand of tiann/KernelSU: same kernel, same tree layout, no
+        # extra features. Pinned to the commit this variant was validated against
+        # (BreKSU main, 2026-12-24, manager MINIMAL_SUPPORTED_KERNEL 32524).
+        BREKSU_URL="https://github.com/rrr333nnn333/BreKSU.git"
+        BREKSU_PINNED_REF="abcf79c3f36f3890ac6a8692dcfd22f144c56bc7"
+        KSU_INPUT="${{ inputs.ksu_branch_or_hash }}"
+        if [ -z "$KSU_INPUT" ] || [ "$KSU_INPUT" = "main" ]; then
+          KSU_INPUT="$BREKSU_PINNED_REF"
+        fi
+
+        rm -rf KernelSU KernelSU-Next
+        git clone "$BREKSU_URL" KernelSU
+        if ! git -C KernelSU checkout -f "$KSU_INPUT" 2>/dev/null; then
+          git -C KernelSU fetch origin "$KSU_INPUT"
+          git -C KernelSU checkout -f FETCH_HEAD
+        fi
+        if [[ "$KSU_INPUT" =~ ^[0-9a-f]{40}$ ]]; then
+          actual_sha=$(git -C KernelSU rev-parse HEAD)
+          if [ "$actual_sha" != "$KSU_INPUT" ]; then
+            echo "::error::Expected BreKSU commit $KSU_INPUT, got $actual_sha"
+            exit 1
+          fi
+        fi
+        echo "Checked out BreKSU ref: $KSU_INPUT ($(git -C KernelSU rev-parse --short HEAD))"
+
+        # Wire drivers/kernelsu exactly the way upstream kernel/setup.sh does.
+        DRIVER_DIR="$COMMON_KERNEL_FOLDER/drivers"
+        ln -sf "$(realpath --relative-to="$DRIVER_DIR" "$(pwd)/KernelSU/kernel")" "$DRIVER_DIR/kernelsu"
+        grep -q "kernelsu" "$DRIVER_DIR/Makefile" || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$DRIVER_DIR/Makefile"
+        grep -q 'source "drivers/kernelsu/Kconfig"' "$DRIVER_DIR/Kconfig" || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' "$DRIVER_DIR/Kconfig"
+
+        # Downstream steps resolve the root tree through KernelSU-Next.
+        if [ -d "KernelSU" ] && [ ! -e "KernelSU-Next" ]; then
+          ln -s KernelSU KernelSU-Next
+        fi
+
+        # BreKSU derives KSU_VERSION as 30000 + commit count, but only when the
+        # tree is a git repo distinct from the kernel (kernel/Kbuild does that
+        # itself), so nothing has to be forced here.
+        COMMITS_COUNT=$(/usr/bin/git -C KernelSU rev-list --count HEAD)
+        KSU_VERSION=$(expr "$COMMITS_COUNT" "+" 30000)
+
+        git -C KernelSU submodule update --init --recursive 2>/dev/null || true
+
+        KSU_COMMIT_SHA=$(git -C KernelSU rev-parse HEAD)
+        echo "KSU_COMMIT_SHA=$KSU_COMMIT_SHA" >> $GITHUB_ENV
+        echo "KSUVER=$KSU_VERSION" >> $GITHUB_ENV
+        echo "NEED_HOOKS=false" >> $GITHUB_ENV
+
+        echo "Add BreKSU Configuration Settings"
+        # KernelSU's Kconfig gates CONFIG_KSU on KPROBES && EXT4_FS; both are GKI
+        # defaults, written explicitly so olddefconfig cannot drop them silently.
+        printf '%s\n' \
+          'CONFIG_KSU=y' \
+          'CONFIG_KPROBES=y' \
+          'CONFIG_KRETPROBES=y' \
+          'CONFIG_EXT4_FS=y' \
+          >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
+
+        echo "BreKSU" >> "${ARTIFACTS_FOLDER}/${OP_MODEL}_${OP_OS_VERSION}.txt"
+        echo "$KSU_VERSION" >> "${ARTIFACTS_FOLDER}/${OP_MODEL}_${OP_OS_VERSION}.txt"
+        echo "BreKSU Version: $KSU_VERSION"
+        echo " BreKSU added (commit: ${KSU_COMMIT_SHA:0:8})"
+        echo "::endgroup::"
+
     - name: SUSFS patch pre-check
       shell: bash
       if: ${{ env.OP_SUSFS == 'true' }}
@@ -1675,7 +1754,45 @@ runs:
             fi
             ;;
           "v2.2.0"|"v2.3.0"|"v2.4.0")
-            if [ "${KSU_TYPE_NORM}" = "SUKISU" ] || [ "${KSU_TYPE_NORM}" = "KSUN" ]; then
+            if [ "${KSU_TYPE_NORM}" = "BREKSU" ]; then
+              # BreKSU is upstream KernelSU, which is the tree susfs4ksu's
+              # 10_enable_susfs_for_ksu.patch is written against, so it needs no
+              # normalisation. Apply it and fail loudly on any reject: a rejected
+              # hunk means SUSFS is silently compiled out and the build would look
+              # fine while BRENE lost its kernel side.
+              cd "$KSU_FOLDER"
+              patch -p1 --batch --forward < "$SUSFS_FOLDER/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch" || true
+              mapfile -t breksu_rej_files < <(find ./kernel -name "*.rej" | sort)
+              if [ "${#breksu_rej_files[@]}" -gt 0 ]; then
+                echo "::error::SUSFS KernelSU patch rejected on the BreKSU tree (${#breksu_rej_files[@]} file(s)); SUSFS would be silently absent"
+                printf '%s\n' "${breksu_rej_files[@]}"
+                exit 1
+              fi
+              if grep -q '^config KSU_SUSFS' ./kernel/Kconfig 2>/dev/null; then
+                echo " SUSFS Kconfig present in the BreKSU tree"
+              else
+                echo "::error::SUSFS Kconfig missing after patching BreKSU"
+                exit 1
+              fi
+              # Out-of-tree (O=out) build: anchor KSU_KERNEL_DIR on the Kbuild's own
+              # absolute directory and widen the include path, exactly as the
+              # SukiSU path has to. Done after patching so the SUSFS hunks see the
+              # upstream Kbuild they were generated against.
+              if [ -f ./kernel/Kbuild ]; then
+                if ! grep -qF ' -I$(KSU_KERNEL_DIR)/include/uapi' ./kernel/Kbuild; then
+                  sed -i 's|ccflags-y += -I$(KSU_KERNEL_DIR) -I$(KSU_KERNEL_DIR)/include|ccflags-y += -I$(KSU_KERNEL_DIR) -I$(KSU_KERNEL_DIR)/include -I$(KSU_KERNEL_DIR)/include/uapi|' ./kernel/Kbuild
+                fi
+                sed -i \
+                  -e 's|^KSU_KERNEL_DIR := $(srctree)/$(src)$|KSU_KERNEL_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))|' \
+                  -e 's|^KSU_KERNEL_DIR := $(src)$|KSU_KERNEL_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))|' \
+                  ./kernel/Kbuild
+                if grep -q 'KSU_KERNEL_DIR := $(patsubst' ./kernel/Kbuild; then
+                  echo " Anchored KSU_KERNEL_DIR on the Kbuild directory (out-of-tree preinit fix)"
+                else
+                  echo "::warning::Could not anchor KSU_KERNEL_DIR in the BreKSU Kbuild"
+                fi
+              fi
+            elif [ "${KSU_TYPE_NORM}" = "SUKISU" ] || [ "${KSU_TYPE_NORM}" = "KSUN" ]; then
               cd "$KSUN_FOLDER"
               # SukiSU-Ultra 'builtin' already carries the full in-kernel SUSFS
               # integration; applying the KSU-side patch on top would reject.
@@ -3886,6 +4003,8 @@ runs:
               echo "| **Root Commit** | [\`${KSU_SHA:0:8}\`](https://github.com/SukiSU-Ultra/SukiSU-Ultra/commit/$KSU_SHA) |"
             elif [ "${KSU_TYPE_NORM:-SUKISU}" = "KSUN" ]; then
               echo "| **Root Commit** | [\`${KSU_SHA:0:8}\`](https://github.com/KernelSU-Next/KernelSU-Next/commit/$KSU_SHA) |"
+            elif [ "${KSU_TYPE_NORM:-SUKISU}" = "BREKSU" ]; then
+              echo "| **Root Commit** | [\`${KSU_SHA:0:8}\`](https://github.com/rrr333nnn333/BreKSU/commit/$KSU_SHA) |"
             else
               echo "| **Root Commit** | [\`${KSU_SHA:0:8}\`](https://github.com/tiann/KernelSU/commit/$KSU_SHA) |"
             fi
