@@ -2446,7 +2446,17 @@ runs:
         echo "::group::Apply NoMount Support"
         
         cd "$COMMON_KERNEL_FOLDER"
-        curl https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh | bash -s dev
+        # NoMount is pulled from an upstream dev branch, unpinned. Its 2026-12-24
+        # "replace high-bit readdir pos with per-file cursor cookies" rewrite
+        # started using struct file::f_version, which this 6.12 tree does not
+        # have (removed upstream), so nomount.c stopped compiling:
+        #   fs/nomount/nomount.c:578: error: no member named 'f_version' in 'struct file'
+        # Pin to the commit that was HEAD at the last green build (2026-12-23
+        # 00:00 UTC) so the tree is reproducible, and fetch setup.sh from that
+        # same commit so the script cannot drift either.
+        NOMOUNT_REF="${OP_NOMOUNT_REF:-8b82c5ca14e10e4dd59262a23b1e76c65b9b6dac}"
+        echo "NoMount ref: $NOMOUNT_REF"
+        curl -sSL "https://raw.githubusercontent.com/maxsteeel/nomount/${NOMOUNT_REF}/kernel/setup.sh" | bash -s "$NOMOUNT_REF"
 
     - name: Add Tmpfs Support
       shell: bash
