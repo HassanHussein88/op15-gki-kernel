@@ -3621,6 +3621,19 @@ runs:
                 else:
                     print("::error::SukiSU init string missing from Image (neither 'LSM hooks initialized.' nor 'welcome to KernelSU version')", file=sys.stderr)
                     sys.exit(1)
+            elif ksutype == "BREKSU":
+                # BreKSU is upstream KernelSU: its banner is "welcome to KernelSU
+                # version" (kernel/core/init.c). SUSFS v2.4.0 on an official tree
+                # logs "susfs is initialized! version:" from fs/susfs.c. It does
+                # NOT print KernelSU-Next's "Inline (SuSFS)" hook-mode line, so
+                # check the strings this tree actually carries instead.
+                if b"welcome to KernelSU version" not in data:
+                    print("::error::BreKSU init string missing from Image", file=sys.stderr)
+                    sys.exit(1)
+                if susfs == "true" and b"susfs is initialized! version:" not in data:
+                    print("::error::SUSFS init string missing from Image (BreKSU built without SUSFS)", file=sys.stderr)
+                    sys.exit(1)
+                print(" Verified: BreKSU banner and SUSFS init present in Image")
             else:
                 if b"welcome to KernelSU version" not in data:
                     print("::error::KernelSU-Next builtin init string missing from Image", file=sys.stderr)
