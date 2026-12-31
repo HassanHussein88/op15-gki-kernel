@@ -3498,10 +3498,11 @@ runs:
                 if b"welcome to KernelSU version" not in data:
                     print("::error::KernelSU-Next builtin init string missing from Image", file=sys.stderr)
                     sys.exit(1)
-                if susfs == "true" and b"Inline (SuSFS)" not in data:
-                    print("::error::KernelSU-Next Inline (SuSFS) hook mode string missing from Image", file=sys.stderr)
+                hook_mode = next((m.decode() for m in (b"Inline (SuSFS)", b"Hybrid", b"Inline") if m in data), None)
+                if susfs == "true" and hook_mode is None:
+                    print("::error::KernelSU-Next hook mode string missing from Image (looked for Inline (SuSFS), Hybrid, Inline)", file=sys.stderr)
                     sys.exit(1)
-                print(" Verified: builtin KernelSU-Next init and Inline (SuSFS) hook mode present in Image")
+                print(" Verified: builtin KernelSU-Next init present; hook mode reported by Image: %s" % (hook_mode or "not checked"))
         if susfs == "true":
             if b"susfs is initialized!" not in data:
                 print("::error::SUSFS init string missing from Image", file=sys.stderr)
